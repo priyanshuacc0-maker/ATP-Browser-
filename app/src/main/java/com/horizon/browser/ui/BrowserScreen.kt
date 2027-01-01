@@ -193,7 +193,7 @@ fun BrowserScreen(
             }
 
             // Thin 2dp top loading progress bar
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isLoading && !isStartPage,
                 enter = fadeIn(),
                 exit = fadeOut(),
