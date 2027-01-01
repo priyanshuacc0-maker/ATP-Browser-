@@ -1,0 +1,102 @@
+name: Build Horizon Browser APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Run release unit tests
+        run: gradle testReleaseUnitTest --no-daemon --stacktrace
+
+      - name: Restore release keystore if configured
+        id: keystore
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_B64" ]; then
+            echo "$RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/horizon-release.jks"
+            echo "RELEASE_KEYSTORE=$RUNNER_TEMP/horizon-release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No RELEASE_KEYSTORE_B64 secret found; falling back to debug signing."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/horizon-release.jks"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: horizon-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          APK_FILE=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          gh release create "$TAG" "$APK_FILE" \
+            --title "Horizon Browser #${GITHUB_RUN_NUMBER}" \
+            --notes "Automated build from commit ${GITHUB_SHA::7}." \
+            --latest
+
+          # Keep only the 5 newest releases
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[5:] | .[].tagName' | \
+            while read -r OLD_TAG; do
+              [ -n "$OLD_TAG" ] && gh release delete "$OLD_TAG" --yes --cleanup-tag || true
+            done
+
+      - name: Prune old artifacts (keep newest 5)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+            --jq '.artifacts | sort_by(.created_at) | reverse | .[5:] | .[].id' | \
+            while read -r ART_ID; do
+              [ -n "$ART_ID" ] && gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}" || true
+            done
