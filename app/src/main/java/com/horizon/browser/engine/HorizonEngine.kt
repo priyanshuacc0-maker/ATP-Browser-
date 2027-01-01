@@ -248,7 +248,9 @@ object HorizonEngine {
         val cached = if (!netConnected && !tab.isPrivate) genomeVault?.getPage(cleaned) else null
         if (cached != null) {
             savingsTracker?.recordSavedBytes(cached.html.length.toLong())
-            session.loadData(cached.html.toByteArray(Charsets.UTF_8), "text/html")
+            session.load(
+                GeckoSession.Loader().data(cached.html.toByteArray(Charsets.UTF_8), "text/html")
+            )
             return
         }
 
