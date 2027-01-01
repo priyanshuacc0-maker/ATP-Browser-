@@ -3,12 +3,16 @@ package com.horizon.browser.engine
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.horizon.browser.core.LocalCasStore
+import com.horizon.browser.core.OfflineGenomeVault
 import com.horizon.browser.core.UrlCleaner
 import com.horizon.browser.net.BandwidthMode
 import com.horizon.browser.net.ByteBudgeter
 import com.horizon.browser.net.DataSaverConfig
 import com.horizon.browser.net.DataSavingsTracker
+import com.horizon.browser.net.NearbyMeshShare
 import com.horizon.browser.net.NetworkMonitor
+import com.horizon.browser.net.PredictivePrefetcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,6 +56,16 @@ object HorizonEngine {
     private var networkMonitor: NetworkMonitor? = null
     private var savingsTracker: DataSavingsTracker? = null
     private var byteBudgeter: ByteBudgeter = ByteBudgeter()
+    private var casStore: LocalCasStore? = null
+    private var genomeVault: OfflineGenomeVault? = null
+    private var predictivePrefetcher: PredictivePrefetcher? = null
+    private var nearbyMeshShare: NearbyMeshShare? = null
+
+    private val _meshPeerCount = MutableStateFlow(0)
+    val meshPeerCount: StateFlow<Int> = _meshPeerCount.asStateFlow()
+
+    private val _cachedPagesCount = MutableStateFlow(0)
+    val cachedPagesCount: StateFlow<Int> = _cachedPagesCount.asStateFlow()
 
     private val _config = MutableStateFlow(DataSaverConfig())
     val config: StateFlow<DataSaverConfig> = _config.asStateFlow()
@@ -111,6 +125,8 @@ object HorizonEngine {
             when (payload.optString("type")) {
                 "stats" -> handleStatsMessage(payload)
                 "getConfig", "ready" -> pushConfigToExtension()
+                "prefetchCandidates" -> handlePrefetchCandidates(payload)
+                "cachePageSnapshot" -> handleCachePageSnapshot(payload)
             }
         }
 
@@ -134,12 +150,27 @@ object HorizonEngine {
         initialConfig: DataSaverConfig = _config.value,
     ) {
         val appContext = context.applicationContext
-        this.networkMonitor = networkMonitor ?: this.networkMonitor ?: NetworkMonitor(appContext)
-        this.savingsTracker = savingsTracker ?: this.savingsTracker ?: DataSavingsTracker(appContext)
+        val resolvedMonitor = networkMonitor ?: this.networkMonitor ?: NetworkMonitor(appContext)
+        val resolvedTracker = savingsTracker ?: this.savingsTracker ?: DataSavingsTracker(appContext)
+        this.networkMonitor = resolvedMonitor
+        this.savingsTracker = resolvedTracker
         if (byteBudgeter != null) {
             this.byteBudgeter = byteBudgeter
         }
+        val store = this.casStore ?: LocalCasStore(appContext).also { this.casStore = it }
+        val vault = this.genomeVault ?: OfflineGenomeVault(store).also { this.genomeVault = it }
+        if (this.predictivePrefetcher == null) {
+            this.predictivePrefetcher = PredictivePrefetcher(vault, this.byteBudgeter, resolvedTracker)
+        }
+        if (this.nearbyMeshShare == null) {
+            val mesh = NearbyMeshShare(appContext, store, resolvedTracker)
+            this.nearbyMeshShare = mesh
+            scope.launch {
+                mesh.peerCount.collect { _meshPeerCount.value = it }
+            }
+        }
         _config.value = initialConfig
+        syncMeshLifecycle()
 
         if (runtime != null) {
             pushConfigToExtension()
@@ -174,8 +205,15 @@ object HorizonEngine {
      */
     fun updateConfig(config: DataSaverConfig) {
         _config.value = config
+        if (!config.predictivePrefetch) {
+            predictivePrefetcher?.cancelPending()
+        }
+        syncMeshLifecycle()
         pushConfigToExtension()
     }
+
+    fun getCachedGenomePage(url: String): OfflineGenomeVault.CachedPage? =
+        genomeVault?.getPage(url)
 
     /**
      * Attaches the currently active [GeckoSession] to a [GeckoView].
@@ -204,6 +242,16 @@ object HorizonEngine {
 
         tab.updateUrl(cleaned)
         val session = activateTabSession(tab, rt)
+
+        // Zero-network instant restore when offline and a fresh genome snapshot exists.
+        val netConnected = networkMonitor?.state?.value?.isConnected ?: true
+        val cached = if (!netConnected && !tab.isPrivate) genomeVault?.getPage(cleaned) else null
+        if (cached != null) {
+            savingsTracker?.recordSavedBytes(cached.html.length.toLong())
+            session.loadData(cached.html.toByteArray(Charsets.UTF_8), "text/html")
+            return
+        }
+
         session.loadUri(cleaned)
     }
 
@@ -461,6 +509,55 @@ object HorizonEngine {
         val remainingBytes = (deltaBytes - accountedBytes).coerceAtLeast(0L)
         if (remainingBytes > 0L) {
             tracker.recordSavedBytes(remainingBytes)
+        }
+    }
+
+    private fun syncMeshLifecycle() {
+        val mesh = nearbyMeshShare ?: return
+        if (_config.value.nearbyMesh) {
+            mesh.start()
+        } else {
+            mesh.stop()
+        }
+    }
+
+    private fun handlePrefetchCandidates(payload: JSONObject) {
+        val cfg = _config.value
+        if (!cfg.predictivePrefetch) return
+        val tab = _activeTab.value ?: return
+        if (tab.isPrivate) return
+
+        val arr = payload.optJSONArray("urls") ?: return
+        val urls = buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "")
+                if (u.isNotBlank()) add(u)
+            }
+        }
+        val net = networkMonitor?.state?.value
+        val mode = byteBudgeter.recommendMode(
+            selection = cfg.selection,
+            isMetered = net?.isMetered ?: true,
+            downstreamKbpsHint = net?.downstreamKbps ?: 0,
+            nowMs = SystemClock.elapsedRealtime(),
+        )
+        predictivePrefetcher?.scheduleCandidates(
+            urls = urls,
+            isPrivate = tab.isPrivate,
+            isConnected = net?.isConnected ?: false,
+            mode = mode,
+        )
+    }
+
+    private fun handleCachePageSnapshot(payload: JSONObject) {
+        val tab = _activeTab.value
+        if (tab?.isPrivate == true) return
+        val url = payload.optString("url", "")
+        val html = payload.optString("html", "")
+        if (url.isBlank() || html.isBlank()) return
+        val vault = genomeVault ?: return
+        if (vault.putPage(url, html)) {
+            _cachedPagesCount.value = vault.cachedCount()
         }
     }
 

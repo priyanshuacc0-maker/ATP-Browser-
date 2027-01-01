@@ -73,4 +73,6 @@ data class DataSaverConfig(
     val blockTelemetry: Boolean = true,
     val audioFirst: Boolean = true,
     val forceLazyMedia: Boolean = true,
+    val predictivePrefetch: Boolean = true,
+    val nearbyMesh: Boolean = true,
 )

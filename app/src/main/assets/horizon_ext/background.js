@@ -310,6 +310,26 @@
       scheduleFlush();
       return false;
     }
+    if (message.type === "prefetchCandidates" && Array.isArray(message.urls) && nativePort) {
+      try {
+        nativePort.postMessage({
+          type: "prefetchCandidates",
+          urls: message.urls.slice(0, 6),
+        });
+      } catch (_err) {}
+      return false;
+    }
+    if (message.type === "cachePageSnapshot" && typeof message.url === "string" && typeof message.html === "string" && nativePort) {
+      try {
+        nativePort.postMessage({
+          type: "cachePageSnapshot",
+          url: message.url,
+          title: typeof message.title === "string" ? message.title : "",
+          html: message.html,
+        });
+      } catch (_err) {}
+      return false;
+    }
     return false;
   });
 

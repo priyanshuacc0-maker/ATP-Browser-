@@ -230,6 +230,20 @@ fun DataSaverSheet(
                         checked = config.forceLazyMedia,
                         onCheckedChange = { onConfigChange(config.copy(forceLazyMedia = it)) },
                     )
+                    HorizontalDivider(color = extended.hairline)
+                    EngineSwitchRow(
+                        title = "Predictive Pre-Loader",
+                        subtitle = "Pre-warm top links into offline vault",
+                        checked = config.predictivePrefetch,
+                        onCheckedChange = { onConfigChange(config.copy(predictivePrefetch = it)) },
+                    )
+                    HorizontalDivider(color = extended.hairline)
+                    EngineSwitchRow(
+                        title = "Nearby Air-Gap Mesh",
+                        subtitle = "Share verified chunks over local Wi-Fi",
+                        checked = config.nearbyMesh,
+                        onCheckedChange = { onConfigChange(config.copy(nearbyMesh = it)) },
+                    )
                 }
             }
 

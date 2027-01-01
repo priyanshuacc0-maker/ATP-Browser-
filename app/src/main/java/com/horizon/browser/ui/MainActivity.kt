@@ -140,6 +140,8 @@ class MainActivity : ComponentActivity() {
             blockTelemetry = prefs.getBoolean(KEY_BLOCK_TELEMETRY, true),
             audioFirst = prefs.getBoolean(KEY_AUDIO_FIRST, true),
             forceLazyMedia = prefs.getBoolean(KEY_FORCE_LAZY_MEDIA, true),
+            predictivePrefetch = prefs.getBoolean(KEY_PREDICTIVE_PREFETCH, true),
+            nearbyMesh = prefs.getBoolean(KEY_NEARBY_MESH, true),
         )
     }
 
@@ -152,6 +154,8 @@ class MainActivity : ComponentActivity() {
             .putBoolean(KEY_BLOCK_TELEMETRY, config.blockTelemetry)
             .putBoolean(KEY_AUDIO_FIRST, config.audioFirst)
             .putBoolean(KEY_FORCE_LAZY_MEDIA, config.forceLazyMedia)
+            .putBoolean(KEY_PREDICTIVE_PREFETCH, config.predictivePrefetch)
+            .putBoolean(KEY_NEARBY_MESH, config.nearbyMesh)
             .apply()
     }
 
@@ -163,5 +167,7 @@ class MainActivity : ComponentActivity() {
         private const val KEY_BLOCK_TELEMETRY = "block_telemetry"
         private const val KEY_AUDIO_FIRST = "audio_first"
         private const val KEY_FORCE_LAZY_MEDIA = "force_lazy_media"
+        private const val KEY_PREDICTIVE_PREFETCH = "predictive_prefetch"
+        private const val KEY_NEARBY_MESH = "nearby_mesh"
     }
 }

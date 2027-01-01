@@ -406,6 +406,83 @@
   } catch (_) {}
 
   // ---------------------------------------------------------------------------
+  // 5. Predictive Link Harvester & Instant Snapshot Emitter (Path A)
+  // ---------------------------------------------------------------------------
+  let lastHarvestUrl = "";
+  let harvestTimer = null;
+
+  function collectPredictiveLinks() {
+    try {
+      const anchors = document.querySelectorAll("article a[href], main a[href], a[href]");
+      const ranked = [];
+      const seen = new Set();
+      const curOrigin = window.location.origin;
+      const curHref = window.location.href.split("#")[0];
+
+      for (let i = 0; i < anchors.length && ranked.length < 6; i++) {
+        const a = anchors[i];
+        const rawHref = a.getAttribute("href") || "";
+        if (!rawHref || rawHref.startsWith("#") || /^(mailto|tel|javascript):/i.test(rawHref)) continue;
+        let abs = "";
+        try {
+          abs = new URL(rawHref, window.location.href).href.split("#")[0];
+        } catch (_) {
+          continue;
+        }
+        if (!abs.startsWith("http") || abs === curHref || seen.has(abs)) continue;
+        if (/(login|logout|signin|signup|auth|checkout|pay|cart)/i.test(abs)) continue;
+        const text = (a.textContent || "").trim();
+        if (text.length < 4 && !a.closest("article, main")) continue;
+        seen.add(abs);
+        // Prefer same-origin article links first
+        if (abs.startsWith(curOrigin)) {
+          ranked.unshift(abs);
+        } else {
+          ranked.push(abs);
+        }
+      }
+      return ranked.slice(0, 5);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function schedulePredictiveHarvest() {
+    if (harvestTimer !== null) clearTimeout(harvestTimer);
+    harvestTimer = setTimeout(() => {
+      harvestTimer = null;
+      try {
+        if (!config.enabled || document.hidden) return;
+        const pageUrl = window.location.href;
+        if (!pageUrl || !pageUrl.startsWith("http") || pageUrl === lastHarvestUrl) return;
+        lastHarvestUrl = pageUrl;
+
+        const links = collectPredictiveLinks();
+        if (links.length > 0 && extApi && extApi.runtime && extApi.runtime.sendMessage) {
+          extApi.runtime.sendMessage({
+            type: "prefetchCandidates",
+            urls: links,
+          }).catch(() => {});
+        }
+
+        // Capture lightweight text/HTML genome snapshot for instant repeat loads
+        const rootEl = document.querySelector("article, main") || document.body;
+        const htmlSnippet = rootEl ? rootEl.innerHTML : "";
+        if (htmlSnippet && htmlSnippet.length >= 256 && htmlSnippet.length <= 450000) {
+          if (extApi && extApi.runtime && extApi.runtime.sendMessage) {
+            extApi.runtime.sendMessage({
+              type: "cachePageSnapshot",
+              url: pageUrl,
+              title: document.title || "",
+              html: htmlSnippet,
+            }).catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }, 1800);
+  }
+
+  // ---------------------------------------------------------------------------
   // Init + Soft Config Load
   // ---------------------------------------------------------------------------
   function applyRemoteConfig(remote) {
@@ -419,6 +496,7 @@
 
   scanRoot(document);
   startObserver();
+  schedulePredictiveHarvest();
 
   try {
     if (extApi && extApi.runtime && typeof extApi.runtime.sendMessage === "function") {
